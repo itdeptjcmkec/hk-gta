@@ -1,0 +1,2366 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>HK-GTA // 香港實景特工雷達</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Fonts: Inter, Noto Sans TC, Orbitron -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Noto+Sans+TC:wght@400;500;700;900&family=Orbitron:wght@600;800;900&display=swap" rel="stylesheet" />
+
+  <!-- Sandbox Compatibility Patch (only active inside blob: preview iframes; no-op on Vercel/HTTPS) -->
+  <script>
+    (function patchBlobCrossOriginParent() {
+      try {
+        if (window.location.protocol === 'blob:' && window.parent && window.parent !== window) {
+          let canAccessParentHref = false;
+          try {
+            void window.parent.location.href;
+            canAccessParentHref = true;
+          } catch (_e) {
+            canAccessParentHref = false;
+          }
+
+          if (!canAccessParentHref) {
+            const realParent = window.parent;
+            const origin = window.location.origin;
+            const safeHref = (origin && origin !== 'null') ? `${origin}/` : '';
+            const parsed = safeHref ? new URL(safeHref) : null;
+            const safeLocation = {
+              href: safeHref,
+              origin: parsed ? parsed.origin : '',
+              protocol: parsed ? parsed.protocol : 'https:',
+              host: parsed ? parsed.host : '',
+              hostname: parsed ? parsed.hostname : '',
+              pathname: '/',
+              search: '',
+              hash: '',
+              toString() { return this.href; }
+            };
+
+            const safeParent = new Proxy({}, {
+              get(_target, prop) {
+                if (prop === 'location') return safeLocation;
+                try {
+                  const val = realParent[prop];
+                  return typeof val === 'function' ? val.bind(realParent) : val;
+                } catch (_err) {
+                  return undefined;
+                }
+              }
+            });
+
+            Object.defineProperty(window, 'parent', {
+              value: safeParent,
+              configurable: true,
+              writable: true
+            });
+          }
+        }
+      } catch (_e) {
+        // Ignore if environment disallows redefining window.parent
+      }
+    })();
+
+    // Use Cesium 1.108.1: last classic-worker release that natively works via cross-origin CDN & blob: sandboxes
+    // while supporting baseLayer:false, Cesium3DTileset.fromUrl, and 3D Tiles 1.1
+    window.CESIUM_BASE_URL = 'https://cdn.jsdelivr.net/npm/cesium@1.108.1/Build/Cesium/';
+  </script>
+
+  <!-- MapLibre GL JS v4.7.1 -->
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+
+  <!-- CesiumJS v1.108.1 via jsDelivr (classic cross-origin-safe Workers + 3D Tiles 1.1 support) -->
+  <link href="https://cdn.jsdelivr.net/npm/cesium@1.108.1/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/cesium@1.108.1/Build/Cesium/Cesium.js"></script>
+
+  <!-- Turf.js v6 -->
+  <script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+
+  <style>
+    :root {
+      --bg-dark: #0b0f17;
+      --neon-yellow: #facc15;
+      --neon-cyan: #22d3ee;
+      --neon-red: #ef4444;
+      --neon-green: #10b981;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--bg-dark);
+      color: #f8fafc;
+      font-family: 'Inter', 'Noto Sans TC', sans-serif;
+      user-select: none;
+    }
+
+    .font-hud {
+      font-family: 'Orbitron', 'Noto Sans TC', sans-serif;
+    }
+
+    /* Fullscreen Map Containers */
+    #maplibre-container,
+    #cesium-container {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+    }
+
+    #cesium-container {
+      display: none;
+    }
+
+    /* Hide Cesium default credit clutter while preserving our mandatory LandsD attribution */
+    .cesium-widget-credits {
+      display: none !important;
+    }
+
+    /* Glassmorphism HUD */
+    .hud-glass {
+      background: rgba(11, 15, 23, 0.84);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
+    }
+
+    .hud-glass-cyan {
+      background: rgba(11, 15, 23, 0.9);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      box-shadow: 0 0 20px rgba(34, 211, 238, 0.2);
+    }
+
+    /* Wanted Star Siren Flash */
+    @keyframes sirenFlash {
+      0%, 100% {
+        color: #ef4444;
+        text-shadow: 0 0 10px #ef4444, 0 0 18px #ef4444;
+      }
+      50% {
+        color: #3b82f6;
+        text-shadow: 0 0 10px #3b82f6, 0 0 18px #3b82f6;
+      }
+    }
+
+    .star-active {
+      animation: sirenFlash 0.7s infinite;
+    }
+
+    .star-inactive {
+      color: rgba(148, 163, 184, 0.28);
+    }
+
+    /* GTA Dramatic Center Banner */
+    @keyframes bannerPop {
+      0% { transform: scale(0.78); opacity: 0; }
+      18% { transform: scale(1.03); opacity: 1; }
+      85% { transform: scale(1); opacity: 1; }
+      100% { transform: scale(0.95); opacity: 0; }
+    }
+
+    .gta-banner-anim {
+      animation: bannerPop 3.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    /* D-Pad Buttons */
+    .dpad-btn {
+      background: linear-gradient(145deg, rgba(30, 41, 59, 0.95), rgba(15, 23, 42, 0.95));
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+      transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
+      touch-action: manipulation;
+    }
+
+    .dpad-btn:active, .dpad-btn.pressed {
+      transform: scale(0.92);
+      background: rgba(34, 211, 238, 0.25);
+      border-color: #22d3ee;
+    }
+
+    /* MapLibre Custom HTML Markers */
+    .player-marker {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: #22d3ee;
+      border: 3px solid #ffffff;
+      box-shadow: 0 0 14px #22d3ee, 0 0 28px rgba(34, 211, 238, 0.7);
+      position: relative;
+    }
+
+    .player-marker::after {
+      content: '';
+      position: absolute;
+      top: -9px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-left: 5px solid transparent;
+      border-right: 5px solid transparent;
+      border-bottom: 8px solid #facc15;
+    }
+
+    .mission-marker {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #facc15 35%, #ca8a04 100%);
+      border: 2px solid #0b0f17;
+      color: #0b0f17;
+      font-weight: 900;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 15px rgba(250, 204, 21, 0.85);
+      cursor: pointer;
+      transition: transform 0.15s ease;
+    }
+
+    .mission-marker:hover {
+      transform: scale(1.18);
+    }
+
+    .safehouse-marker {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #10b981, #047857);
+      border: 2px solid #ecfdf5;
+      color: #ffffff;
+      font-weight: 900;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 14px rgba(16, 185, 129, 0.8);
+      cursor: pointer;
+    }
+
+    .police-marker {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: linear-gradient(90deg, #ef4444 50%, #3b82f6 50%);
+      border: 2px solid #ffffff;
+      box-shadow: 0 0 12px rgba(239, 68, 68, 0.9);
+      animation: pulsePolice 0.8s infinite alternate;
+    }
+
+    @keyframes pulsePolice {
+      from { transform: scale(0.95); box-shadow: 0 0 10px rgba(239, 68, 68, 0.95); }
+      to { transform: scale(1.12); box-shadow: 0 0 16px rgba(59, 130, 246, 0.95); }
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 5px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 2.5D MapLibre GL JS Container -->
+  <div id="maplibre-container"></div>
+
+  <!-- 3D CesiumJS Container -->
+  <div id="cesium-container"></div>
+
+  <!-- ================= TOP-LEFT HUD: ENGINE, DISTRICT, STYLE, API KEY ================= -->
+  <div class="fixed top-3 left-3 z-20 flex flex-col gap-2 max-w-[calc(100vw-180px)] sm:max-w-sm">
+    <!-- Title & Engine Switcher -->
+    <div class="hud-glass rounded-xl p-2 sm:p-2.5 flex flex-col gap-2">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse"></span>
+          <h1 class="font-hud text-xs sm:text-sm font-extrabold tracking-wider text-yellow-400">
+            HK-GTA <span class="text-slate-300 font-normal hidden sm:inline">// 實景特工雷達</span>
+          </h1>
+        </div>
+        <button id="btn-api-modal" class="px-2 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-300 text-[11px] font-bold transition flex items-center gap-1">
+          <span>🔑</span><span>地政 3D Key</span>
+        </button>
+      </div>
+
+      <!-- Engine Toggle -->
+      <div class="grid grid-cols-2 gap-1 bg-slate-900/80 p-1 rounded-lg border border-slate-700/60">
+        <button id="btn-engine-maplibre" class="py-1.5 px-2 rounded-md text-xs font-bold bg-yellow-400 text-slate-950 shadow transition">
+          2.5D MapLibre 雷達
+        </button>
+        <button id="btn-engine-cesium" class="py-1.5 px-2 rounded-md text-xs font-bold text-slate-300 hover:text-white transition">
+          3D Cesium 實景
+        </button>
+      </div>
+
+      <!-- District Selector & Map Style -->
+      <div class="flex flex-wrap items-center gap-1.5">
+        <select id="district-select" class="flex-1 min-w-[130px] bg-slate-900/90 border border-slate-700 text-slate-100 text-xs font-semibold rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-cyan-400">
+          <option value="central">中環金融核心 (Central)</option>
+          <option value="mongkok">旺角霓虹街區 (Mong Kok)</option>
+          <option value="tst">尖沙咀維港海旁 (TST)</option>
+          <option value="tsw">天水圍北岸社區 (Tin Shui Wai)</option>
+        </select>
+
+        <!-- Map Style Switcher -->
+        <select id="map-style-select" class="bg-slate-900/90 border border-slate-700 text-cyan-300 text-xs font-semibold rounded-lg px-2 py-1.5 focus:outline-none focus:border-cyan-400">
+          <option value="dark">GTA 暗黑雷達</option>
+          <option value="satellite">地政實景航拍</option>
+          <option value="standard">地政原色地圖</option>
+        </select>
+
+        <button id="btn-camera-tilt" title="切換 2D / 2.5D 跟隨視角" class="px-2 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-yellow-300 transition">
+          2.5D
+        </button>
+      </div>
+    </div>
+
+    <!-- 3D Status Pill (Visible in Cesium Mode) -->
+    <div id="cesium-status-pill" class="hidden hud-glass-cyan rounded-lg px-3 py-1.5 text-[11px] flex items-center justify-between gap-2">
+      <span id="cesium-status-text" class="text-slate-200 truncate">🛰️ 3D 實景待機中：請設定地政 3D API Key</span>
+      <button id="btn-quick-key" class="text-yellow-400 font-bold hover:underline shrink-0">設定</button>
+    </div>
+  </div>
+
+  <!-- ================= TOP-RIGHT HUD: GTA STATS CLUSTER ================= -->
+  <div class="fixed top-3 right-3 z-20 flex flex-col items-end gap-1.5">
+    <div class="hud-glass rounded-xl p-2.5 sm:p-3 min-w-[155px] sm:min-w-[205px] flex flex-col gap-1.5">
+      <!-- Wanted Stars -->
+      <div class="flex items-center justify-between">
+        <span class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">通緝等級</span>
+        <div id="wanted-stars" class="flex items-center gap-0.5 text-sm sm:text-base tracking-tight">
+          <span class="star-inactive">★</span>
+          <span class="star-inactive">★</span>
+          <span class="star-inactive">★</span>
+          <span class="star-inactive">★</span>
+          <span class="star-inactive">★</span>
+        </div>
+      </div>
+
+      <!-- Cash -->
+      <div class="flex items-baseline justify-between">
+        <span class="text-[10px] text-slate-400 font-bold">現金</span>
+        <span id="hud-cash" class="font-hud text-sm sm:text-lg font-extrabold text-emerald-400 tracking-wide">HK$ 25,000</span>
+      </div>
+
+      <!-- Health & Armor Bars -->
+      <div class="grid grid-cols-2 gap-1.5 mt-0.5">
+        <div>
+          <div class="flex justify-between text-[10px] text-slate-300 mb-0.5">
+            <span>生命</span><span id="hud-hp-text">100</span>
+          </div>
+          <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+            <div id="hud-hp-bar" class="h-full bg-emerald-500 transition-all duration-200" style="width: 100%;"></div>
+          </div>
+        </div>
+        <div>
+          <div class="flex justify-between text-[10px] text-slate-300 mb-0.5">
+            <span>護甲</span><span id="hud-armor-text">100</span>
+          </div>
+          <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+            <div id="hud-armor-bar" class="h-full bg-cyan-400 transition-all duration-200" style="width: 100%;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Current Turf Pill -->
+    <div id="hud-turf-pill" class="hud-glass rounded-full px-3 py-1 text-xs font-bold flex items-center gap-1.5 border border-slate-600/60">
+      <span id="hud-turf-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+      <span id="hud-turf-name" class="text-slate-200">中立街道</span>
+    </div>
+  </div>
+
+  <!-- ================= BOTTOM-LEFT: MANDATORY LANDSD ATTRIBUTION & STATUS ================= -->
+  <div class="fixed bottom-3 left-3 z-20 flex flex-col gap-1.5 max-w-[230px] sm:max-w-xs">
+    <div id="gps-badge" class="hud-glass rounded-lg px-2.5 py-1 text-[11px] text-cyan-300 font-semibold flex items-center gap-1.5 w-fit">
+      <span class="w-2 h-2 rounded-full bg-yellow-400"></span>
+      <span id="gps-badge-text">模擬特工模式 (WASD / 點擊移動)</span>
+    </div>
+    <div class="hud-glass rounded-lg px-2.5 py-1 text-[10px] sm:text-[11px] text-slate-300 leading-tight">
+      地圖由地政總署提供 | Map from Lands Department (HKSAR)
+    </div>
+  </div>
+
+  <!-- ================= BOTTOM-RIGHT: TACTICAL CONTROL PAD & MISSION TRACKER ================= -->
+  <div class="fixed bottom-3 right-3 z-20 flex flex-col items-end gap-2 max-w-[92vw] sm:max-w-xs">
+
+    <!-- Contextual Action Buttons -->
+    <div id="contextual-actions" class="flex flex-col gap-1.5 w-full items-end">
+      <button id="btn-action-mission" class="hidden w-full sm:w-auto px-4 py-2.5 rounded-xl bg-gradient-to-r from-yellow-400 to-amber-500 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-yellow-500/30 animate-bounce">
+        ⚡ 執行任務 / 駭入接頭
+      </button>
+      <button id="btn-action-turf" class="hidden w-full sm:w-auto px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-cyan-500/30">
+        🏴 搶佔此幫派地盤 (+$15,000)
+      </button>
+      <button id="btn-action-safehouse" class="hidden w-full sm:w-auto px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-emerald-500/30">
+        🛡️ 進入安全屋 (消除通緝 + 回血)
+      </button>
+    </div>
+
+    <!-- Collapsible Tactical Panel -->
+    <div class="hud-glass rounded-xl p-2.5 w-[250px] sm:w-[280px] flex flex-col gap-2">
+      <div class="flex items-center justify-between border-b border-slate-700/70 pb-1.5">
+        <span class="text-xs font-extrabold text-yellow-400 tracking-wide flex items-center gap-1">
+          <span>🎯</span> 任務追蹤與控制
+        </span>
+        <button id="btn-toggle-panel" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">
+          收起
+        </button>
+      </div>
+
+      <div id="tactical-panel-body" class="flex flex-col gap-2">
+        <!-- Active Mission Card -->
+        <div class="bg-slate-900/80 rounded-lg p-2 border border-yellow-400/25">
+          <div class="flex items-center justify-between gap-1">
+            <span id="mission-title" class="text-xs font-bold text-yellow-300 truncate">截獲加密硬碟</span>
+            <span id="mission-dist" class="font-hud text-[11px] font-bold text-cyan-300 shrink-0">-- m</span>
+          </div>
+          <p id="mission-desc" class="text-[11px] text-slate-400 mt-0.5 leading-snug">前往目標點 50m 內啟動訊號駭入。</p>
+          <div class="flex gap-1.5 mt-2">
+            <button id="btn-route-mission" class="flex-1 py-1 px-2 rounded-md bg-yellow-400/20 hover:bg-yellow-400/35 border border-yellow-400/50 text-yellow-300 text-[11px] font-bold transition">
+              🧭 導航至任務
+            </button>
+            <button id="btn-route-safehouse" class="flex-1 py-1 px-2 rounded-md bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-300 text-[11px] font-bold transition">
+              🛡️ 導航安全屋
+            </button>
+          </div>
+        </div>
+
+        <!-- Movement Mode Switcher -->
+        <div class="grid grid-cols-3 gap-1">
+          <button id="btn-mode-sim" class="py-1 px-1.5 rounded-md text-[11px] font-bold bg-cyan-500 text-slate-950 transition">
+            模擬搖桿
+          </button>
+          <button id="btn-mode-gps" class="py-1 px-1.5 rounded-md text-[11px] font-bold bg-slate-800 text-slate-300 hover:text-white transition">
+            真實 GPS
+          </button>
+          <button id="btn-click-move" class="py-1 px-1.5 rounded-md text-[11px] font-bold bg-yellow-400/20 border border-yellow-400/50 text-yellow-300 transition">
+            點擊移動:開
+          </button>
+        </div>
+
+        <!-- D-Pad + Recenter -->
+        <div class="flex items-center justify-between gap-2 pt-0.5">
+          <div class="grid grid-cols-3 gap-1 w-[114px]">
+            <div></div>
+            <button data-dir="N" class="dpad-btn h-8 rounded-lg text-cyan-300 font-bold text-xs flex items-center justify-center">▲</button>
+            <div></div>
+            <button data-dir="W" class="dpad-btn h-8 rounded-lg text-cyan-300 font-bold text-xs flex items-center justify-center">◀</button>
+            <button id="btn-recenter" title="鎖定玩家視角" class="dpad-btn h-8 rounded-lg text-yellow-400 font-bold text-[10px] flex items-center justify-center">◎</button>
+            <button data-dir="E" class="dpad-btn h-8 rounded-lg text-cyan-300 font-bold text-xs flex items-center justify-center">▶</button>
+            <div></div>
+            <button data-dir="S" class="dpad-btn h-8 rounded-lg text-cyan-300 font-bold text-xs flex items-center justify-center">▼</button>
+            <div></div>
+          </div>
+
+          <div class="flex-1 flex flex-col gap-1 text-[10px] text-slate-400">
+            <div class="bg-slate-900/70 rounded-lg p-1.5 border border-slate-700/60">
+              <div>座標: <span id="hud-coords" class="text-slate-200 font-mono">22.2810, 114.1588</span></div>
+              <div class="mt-0.5">警車巡邏: <span id="hud-police-status" class="text-emerald-400 font-bold">例行巡邏</span></div>
+            </div>
+            <button id="btn-trigger-wanted" class="py-1 px-2 rounded-md bg-red-500/20 hover:bg-red-500/35 border border-red-500/40 text-red-300 font-bold transition">
+              🚨 測試警匪追逐 (+1星)
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= CENTER DRAMATIC GTA BANNER ================= -->
+  <div id="gta-banner-container" class="fixed inset-0 z-40 pointer-events-none flex items-center justify-center px-4"></div>
+
+  <!-- ================= TOAST NOTIFICATIONS ================= -->
+  <div id="toast-container" class="fixed top-20 left-1/2 -translate-x-1/2 z-40 flex flex-col gap-2 items-center pointer-events-none w-[90vw] max-w-md"></div>
+
+  <!-- ================= TURF CAPTURE PROGRESS OVERLAY ================= -->
+  <div id="turf-capture-overlay" class="hidden fixed inset-0 z-30 bg-slate-950/55 backdrop-blur-sm flex items-center justify-center px-4">
+    <div class="hud-glass-cyan rounded-2xl p-5 w-full max-w-sm text-center">
+      <div class="text-cyan-400 font-hud text-xs tracking-widest uppercase">TERRITORY TAKEOVER</div>
+      <h2 id="capture-turf-title" class="text-xl font-black text-white mt-1">正在搶佔地盤...</h2>
+      <p class="text-xs text-slate-300 mt-1">保持在範圍內，系統正在覆寫幫派控制權</p>
+      <div class="w-full h-3.5 bg-slate-800 rounded-full overflow-hidden mt-4 border border-cyan-400/40">
+        <div id="capture-progress-bar" class="h-full bg-gradient-to-r from-cyan-400 to-yellow-400 transition-all duration-100" style="width: 0%;"></div>
+      </div>
+      <div id="capture-countdown" class="font-hud text-lg font-extrabold text-yellow-400 mt-2">5.0s</div>
+      <button id="btn-cancel-capture" class="mt-3 px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-300 transition">
+        放棄佔領
+      </button>
+    </div>
+  </div>
+
+  <!-- ================= SIGNAL HACK MINI-GAME MODAL ================= -->
+  <div id="hack-modal" class="hidden fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-md flex items-center justify-center px-4">
+    <div class="hud-glass-cyan rounded-2xl p-5 w-full max-w-md">
+      <div class="flex items-center justify-between">
+        <div>
+          <span class="text-[10px] font-hud text-cyan-400 tracking-widest">SIGNAL BREACH // 訊號駭入</span>
+          <h2 id="hack-mission-name" class="text-lg font-black text-yellow-400">截獲加密硬碟</h2>
+        </div>
+        <button id="btn-hack-cancel" class="text-slate-400 hover:text-white text-sm font-bold px-2 py-1">✕</button>
+      </div>
+
+      <p class="text-xs text-slate-300 mt-2">當霓虹光條移動至<span class="text-emerald-400 font-bold">綠色加密區</span>時，按下「鎖定訊號」按鈕！需連續成功 <span class="text-yellow-400 font-bold">3 次</span>。</p>
+
+      <div class="flex items-center justify-center gap-3 my-4">
+        <div id="hack-dot-1" class="w-8 h-2.5 rounded-full bg-slate-700 border border-slate-500"></div>
+        <div id="hack-dot-2" class="w-8 h-2.5 rounded-full bg-slate-700 border border-slate-500"></div>
+        <div id="hack-dot-3" class="w-8 h-2.5 rounded-full bg-slate-700 border border-slate-500"></div>
+      </div>
+
+      <div class="relative w-full h-10 bg-slate-900 rounded-xl border border-slate-600 overflow-hidden">
+        <div id="hack-target-zone" class="absolute top-0 bottom-0 bg-emerald-500/35 border-x-2 border-emerald-400" style="left: 38%; width: 24%;"></div>
+        <div id="hack-cursor" class="absolute top-0 bottom-0 w-2.5 bg-yellow-400 shadow-[0_0_15px_#facc15] rounded-sm" style="left: 0%;"></div>
+      </div>
+
+      <div id="hack-feedback" class="text-center text-xs font-bold text-cyan-300 h-5 mt-2">準備鎖定...</div>
+
+      <button id="btn-hack-hit" class="w-full mt-2 py-3 rounded-xl bg-gradient-to-r from-cyan-400 to-yellow-400 text-slate-950 font-black text-sm tracking-wider shadow-lg active:scale-95 transition">
+        ⚡ 鎖定訊號 (SPACE)
+      </button>
+    </div>
+  </div>
+
+  <!-- ================= LANDSD 3D API KEY SETTINGS MODAL ================= -->
+  <div id="api-modal" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-md flex items-center justify-center px-4">
+    <div class="hud-glass-cyan rounded-2xl p-5 w-full max-w-md">
+      <div class="flex items-center justify-between border-b border-slate-700 pb-3">
+        <h2 class="text-base font-black text-yellow-400 flex items-center gap-2">
+          <span>🔑</span> 香港地政總署 3D API Key 設定
+        </h2>
+        <button id="btn-api-close" class="text-slate-400 hover:text-white font-bold px-2 py-1">✕</button>
+      </div>
+
+      <div class="mt-3 text-xs text-slate-300 space-y-2 leading-relaxed">
+        <p>貼上你的 <strong>CSDI / 地政總署 3D Visualisation Map API Key</strong>，系統會於 <strong>3D Cesium 模式</strong> 自動串流全港寫實 3D 建築模型：</p>
+        <code class="block bg-slate-900/90 text-cyan-300 p-2 rounded-lg text-[10px] break-all border border-slate-700">
+          https://data.map.gov.hk/api/3d-data/3dtiles/f2/tileset.json?key=YOUR_KEY
+        </code>
+      </div>
+
+      <div class="mt-4">
+        <label for="input-landsd-key" class="block text-xs font-bold text-slate-200 mb-1">地政 3D API Key（將儲存在本機瀏覽器）</label>
+        <input id="input-landsd-key" type="text" placeholder="請輸入你的 API Key..." class="w-full bg-slate-900 border border-slate-600 focus:border-cyan-400 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none" />
+      </div>
+
+      <div id="api-modal-status" class="mt-2 text-xs text-slate-400 min-h-[18px]"></div>
+
+      <div class="flex gap-2 mt-4">
+        <button id="btn-load-3d-tiles" class="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-yellow-400 to-amber-500 text-slate-950 font-black text-xs shadow-lg hover:brightness-110 transition">
+          🏙️ 載入香港 3D 實景建築
+        </button>
+        <button id="btn-clear-key" class="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-red-500/30 border border-slate-600 text-slate-300 hover:text-red-300 font-bold text-xs transition">
+          清除
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MAIN GAME ENGINE SCRIPT ================= -->
+  <script>
+    /**
+     * ============================================================================
+     * HK-GTA // 香港實景特工雷達
+     * Integrates: Hong Kong Lands Department APIs, MapLibre GL JS, CesiumJS, Turf.js
+     * ============================================================================
+     */
+
+    // Safe localStorage wrappers to prevent SecurityError inside sandboxed iframes
+    function safeStorageGet(key) {
+      try {
+        return window.localStorage.getItem(key) || '';
+      } catch (_e) {
+        return '';
+      }
+    }
+
+    function safeStorageSet(key, val) {
+      try {
+        window.localStorage.setItem(key, val);
+      } catch (_e) {
+        // Ignore storage restrictions in sandboxed preview
+      }
+    }
+
+    function safeStorageRemove(key) {
+      try {
+        window.localStorage.removeItem(key);
+      } catch (_e) {
+        // Ignore storage restrictions in sandboxed preview
+      }
+    }
+
+    // Official Hong Kong Lands Department (地政總署) Public XYZ Endpoints (WGS84)
+    const LANDSD_ENDPOINTS = {
+      basemap: 'https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/xyz/basemap/WGS84/{z}/{x}/{y}.png',
+      imagery: 'https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/xyz/imagery/WGS84/{z}/{x}/{y}.png',
+      labelTC: 'https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/xyz/label/hk/tc/WGS84/{z}/{x}/{y}.png',
+      tiles3D: (key) => `https://data.map.gov.hk/api/3d-data/3dtiles/f2/tileset.json?key=${encodeURIComponent(key)}`
+    };
+
+    // 4 Playable Hong Kong Districts with Territories, Missions, Safe Houses & Patrols
+    const DISTRICTS = {
+      central: {
+        id: 'central',
+        name: '中環金融核心',
+        center: [114.1588, 22.2810],
+        safeHouse: { name: '中環秘密安全屋 (天橋底掩體)', coords: [114.1566, 22.2826] },
+        territories: [
+          {
+            id: 'c-t1',
+            name: '金鐘金融盟',
+            owner: '金鐘財團',
+            color: '#ef4444',
+            captured: false,
+            coords: [[[114.1592, 22.2823], [114.1632, 22.2823], [114.1632, 22.2793], [114.1592, 22.2793], [114.1592, 22.2823]]]
+          },
+          {
+            id: 'c-t2',
+            name: '蘭桂坊夜影',
+            owner: '夜影幫',
+            color: '#a855f7',
+            captured: false,
+            coords: [[[114.1544, 22.2816], [114.1578, 22.2816], [114.1578, 22.2791], [114.1544, 22.2791], [114.1544, 22.2816]]]
+          }
+        ],
+        missions: [
+          { id: 'c-m1', title: '截獲加密硬碟', desc: '前往皇后像廣場附近 50m 內，駭入離岸金融訊號站。', coords: [114.1601, 22.2812], reward: 12000, completed: false },
+          { id: 'c-m2', title: '天橋底交收情報', desc: '於中環行人天橋網與線人接頭並複製密鑰。', coords: [114.1573, 22.2804], reward: 16000, completed: false }
+        ],
+        patrols: [
+          { id: 'c-p1', coords: [114.1610, 22.2820], home: [114.1610, 22.2820], angle: 0.4 },
+          { id: 'c-p2', coords: [114.1558, 22.2798], home: [114.1558, 22.2798], angle: 2.1 }
+        ]
+      },
+      mongkok: {
+        id: 'mongkok',
+        name: '旺角霓虹街區',
+        center: [114.1701, 22.3193],
+        safeHouse: { name: '旺角唐樓天台安全屋', coords: [114.1678, 22.3204] },
+        territories: [
+          {
+            id: 'mk-t1',
+            name: '西洋菜車隊',
+            owner: '霓虹車手幫',
+            color: '#f97316',
+            captured: false,
+            coords: [[[114.1695, 22.3210], [114.1726, 22.3210], [114.1726, 22.3178], [114.1695, 22.3178], [114.1695, 22.3210]]]
+          },
+          {
+            id: 'mk-t2',
+            name: '朗豪暗網區',
+            owner: '九龍駭客團',
+            color: '#ec4899',
+            captured: false,
+            coords: [[[114.1665, 22.3198], [114.1692, 22.3198], [114.1692, 22.3174], [114.1665, 22.3174], [114.1665, 22.3198]]]
+          }
+        ],
+        missions: [
+          { id: 'mk-m1', title: '駭入霓虹廣告牌', desc: '滲透西洋菜南街中繼器，截斷敵對幫派通訊。', coords: [114.1708, 22.3188], reward: 14000, completed: false },
+          { id: 'mk-m2', title: '金魚街秘密暗號', desc: '在通菜街取得加密晶片並撤離。', coords: [114.1715, 22.3206], reward: 18000, completed: false }
+        ],
+        patrols: [
+          { id: 'mk-p1', coords: [114.1718, 22.3182], home: [114.1718, 22.3182], angle: 1.2 },
+          { id: 'mk-p2', coords: [114.1682, 22.3186], home: [114.1682, 22.3186], angle: 4.1 }
+        ]
+      },
+      tst: {
+        id: 'tst',
+        name: '尖沙咀維港海旁',
+        center: [114.1722, 22.2950],
+        safeHouse: { name: '碼頭貨倉安全屋', coords: [114.1692, 22.2942] },
+        territories: [
+          {
+            id: 'tst-t1',
+            name: '維港走私同盟',
+            owner: '海旁黑潮',
+            color: '#ef4444',
+            captured: false,
+            coords: [[[114.1712, 22.2962], [114.1755, 22.2962], [114.1755, 22.2932], [114.1712, 22.2932], [114.1712, 22.2962]]]
+          },
+          {
+            id: 'tst-t2',
+            name: '彌敦黃金走廊',
+            owner: '尖東勢力',
+            color: '#eab308',
+            captured: false,
+            coords: [[[114.1705, 22.2990], [114.1742, 22.2990], [114.1742, 22.2965], [114.1705, 22.2965], [114.1705, 22.2990]]]
+          }
+        ],
+        missions: [
+          { id: 'tst-m1', title: '星光大道貨櫃交收', desc: '趕在巡邏隊到達前，解鎖海旁加密箱。', coords: [114.1740, 22.2940], reward: 15000, completed: false },
+          { id: 'tst-m2', title: '鐘樓訊號攔截', desc: '靠近尖沙咀鐘樓接收離岸加密廣播。', coords: [114.1698, 22.2936], reward: 11000, completed: false }
+        ],
+        patrols: [
+          { id: 'tst-p1', coords: [114.1732, 22.2975], home: [114.1732, 22.2975], angle: 0.9 },
+          { id: 'tst-p2', coords: [114.1715, 22.2938], home: [114.1715, 22.2938], angle: 3.3 }
+        ]
+      },
+      tsw: {
+        id: 'tsw',
+        name: '天水圍北岸社區',
+        center: [114.0020, 22.4572],
+        safeHouse: { name: '天水圍公園隱蔽安全屋', coords: [114.0038, 22.4556] },
+        territories: [
+          {
+            id: 'tsw-t1',
+            name: '天水圍北岸幫',
+            owner: '北岸夜行者',
+            color: '#a855f7',
+            captured: false,
+            coords: [[[113.9988, 22.4596], [114.0032, 22.4596], [114.0032, 22.4565], [113.9988, 22.4565], [113.9988, 22.4596]]]
+          },
+          {
+            id: 'tsw-t2',
+            name: '輕鐵環線車隊',
+            owner: '西北飛車黨',
+            color: '#f97316',
+            captured: false,
+            coords: [[[114.0035, 22.4590], [114.0072, 22.4590], [114.0072, 22.4558], [114.0035, 22.4558], [114.0035, 22.4590]]]
+          }
+        ],
+        missions: [
+          { id: 'tsw-m1', title: '輕鐵站訊號駭入', desc: '在銀座站周邊 50m 內入侵地下光纖節點。', coords: [114.0012, 22.4579], reward: 13000, completed: false },
+          { id: 'tsw-m2', title: '天水圍河畔暗號', desc: '前往河畔步道回收特工無人機數據。', coords: [114.0052, 22.4576], reward: 19000, completed: false }
+        ],
+        patrols: [
+          { id: 'tsw-p1', coords: [114.0005, 22.4568], home: [114.0005, 22.4568], angle: 0.2 },
+          { id: 'tsw-p2', coords: [114.0046, 22.4582], home: [114.0046, 22.4582], angle: 2.8 }
+        ]
+      }
+    };
+
+    // Global Game State
+    const STATE = {
+      engine: 'maplibre', // 'maplibre' | 'cesium'
+      districtId: 'central',
+      mapStyle: 'dark',   // 'dark' | 'satellite' | 'standard'
+      is25D: true,
+      followCamera: true,
+      movementMode: 'sim', // 'sim' | 'gps'
+      clickToMove: true,
+      gpsWatchId: null,
+
+      player: {
+        coords: [114.1588, 22.2810],
+        heading: 0,
+        cash: 25000,
+        hp: 100,
+        armor: 100,
+        wanted: 0,
+        wantedOrigin: null
+      },
+
+      activeMissionId: 'c-m1',
+      activeRouteCoords: null,
+      routeRequestSeq: 0,
+      currentTurf: null,
+      capturingTurf: false,
+      captureTimerId: null,
+      captureTargetTurfId: null,
+      keysPressed: {},
+      dpadDir: null,
+
+      // MapLibre instances
+      mlMap: null,
+      mlPlayerMarker: null,
+      mlMissionMarkers: [],
+      mlSafeHouseMarker: null,
+      mlPoliceMarkers: {},
+
+      // Cesium instances
+      cesiumViewer: null,
+      cesium3DTileset: null,
+      tilesetLoadSeq: 0,
+      cesiumEntities: {
+        player: null,
+        driftRing: null,
+        wantedRing: null,
+        route: null,
+        police: {}
+      },
+      landsdApiKey: safeStorageGet('hk_gta_landsd_3d_key')
+    };
+
+    let sirenToggle = false;
+
+    // ============================================================================
+    // UI HELPERS (Banners, Toasts, HUD Updates)
+    // ============================================================================
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const colors = {
+        info: 'border-cyan-400/60 text-cyan-200',
+        success: 'border-emerald-400/70 text-emerald-200',
+        warn: 'border-yellow-400/70 text-yellow-200',
+        danger: 'border-red-500/80 text-red-200'
+      };
+      const el = document.createElement('div');
+      el.className = `hud-glass px-4 py-2 rounded-xl text-xs font-bold border ${colors[type] || colors.info} transition-all duration-300`;
+      el.textContent = msg;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(-8px)';
+        setTimeout(() => el.remove(), 300);
+      }, 2800);
+    }
+
+    function showGtaBanner(title, subtitle, theme = 'yellow') {
+      const container = document.getElementById('gta-banner-container');
+      const themeStyles = {
+        yellow: 'from-yellow-400 via-amber-300 to-yellow-500 border-yellow-400/60',
+        cyan: 'from-cyan-300 via-sky-400 to-blue-400 border-cyan-400/60',
+        red: 'from-red-500 via-rose-400 to-red-600 border-red-500/70',
+        green: 'from-emerald-400 via-green-300 to-emerald-500 border-emerald-400/60'
+      };
+      const styleClass = themeStyles[theme] || themeStyles.yellow;
+
+      const banner = document.createElement('div');
+      banner.className = `gta-banner-anim hud-glass border-y-2 ${styleClass} px-8 py-5 rounded-2xl text-center max-w-md w-full`;
+
+      const titleEl = document.createElement('div');
+      titleEl.className = `font-hud text-2xl sm:text-4xl font-black tracking-wider bg-gradient-to-r ${styleClass} bg-clip-text text-transparent drop-shadow`;
+      titleEl.textContent = title;
+
+      const subEl = document.createElement('div');
+      subEl.className = 'text-sm sm:text-base font-bold text-slate-100 mt-1.5';
+      subEl.textContent = subtitle;
+
+      banner.appendChild(titleEl);
+      banner.appendChild(subEl);
+
+      container.innerHTML = '';
+      container.appendChild(banner);
+      setTimeout(() => {
+        if (banner.parentNode) banner.remove();
+      }, 3300);
+    }
+
+    function updateHUD() {
+      document.getElementById('hud-cash').textContent = `HK$ ${STATE.player.cash.toLocaleString()}`;
+      document.getElementById('hud-hp-text').textContent = Math.max(0, Math.round(STATE.player.hp));
+      document.getElementById('hud-hp-bar').style.width = `${Math.max(0, STATE.player.hp)}%`;
+      document.getElementById('hud-armor-text').textContent = Math.max(0, Math.round(STATE.player.armor));
+      document.getElementById('hud-armor-bar').style.width = `${Math.max(0, STATE.player.armor)}%`;
+
+      const starsEl = document.getElementById('wanted-stars').children;
+      for (let i = 0; i < 5; i++) {
+        starsEl[i].className = i < STATE.player.wanted ? 'star-active' : 'star-inactive';
+      }
+
+      document.getElementById('hud-coords').textContent = `${STATE.player.coords[1].toFixed(4)}, ${STATE.player.coords[0].toFixed(4)}`;
+
+      const pStatus = document.getElementById('hud-police-status');
+      if (STATE.player.wanted > 0) {
+        pStatus.textContent = `全面通緝 (${STATE.player.wanted}★)`;
+        pStatus.className = 'text-red-400 font-bold animate-pulse';
+      } else {
+        pStatus.textContent = '例行巡邏';
+        pStatus.className = 'text-emerald-400 font-bold';
+      }
+    }
+
+    function clearMovementInputs() {
+      STATE.keysPressed = {};
+      STATE.dpadDir = null;
+      document.querySelectorAll('.dpad-btn.pressed').forEach((btn) => btn.classList.remove('pressed'));
+    }
+
+    // ============================================================================
+    // MAPLIBRE GL JS ENGINE (2.5D TACTICAL RADAR WITH LANDSD XYZ)
+    // ============================================================================
+    function buildMapLibreStyle(mode) {
+      const sources = {
+        'landsd-basemap': {
+          type: 'raster',
+          tiles: [LANDSD_ENDPOINTS.basemap],
+          tileSize: 256,
+          minzoom: 10,
+          maxzoom: 19,
+          attribution: '地圖由地政總署提供'
+        },
+        'landsd-imagery': {
+          type: 'raster',
+          tiles: [LANDSD_ENDPOINTS.imagery],
+          tileSize: 256,
+          minzoom: 10,
+          maxzoom: 19
+        },
+        'landsd-labels': {
+          type: 'raster',
+          tiles: [LANDSD_ENDPOINTS.labelTC],
+          tileSize: 256,
+          minzoom: 10,
+          maxzoom: 19
+        }
+      };
+
+      const layers = [
+        {
+          id: 'bg-dark',
+          type: 'background',
+          paint: { 'background-color': '#0b0f17' }
+        }
+      ];
+
+      if (mode === 'dark') {
+        layers.push({
+          id: 'base-raster',
+          type: 'raster',
+          source: 'landsd-basemap',
+          paint: {
+            'raster-hue-rotate': 185,
+            'raster-saturation': -0.65,
+            'raster-brightness-max': 0.42,
+            'raster-contrast': 0.35,
+            'raster-opacity': 0.92
+          }
+        });
+        layers.push({
+          id: 'label-raster',
+          type: 'raster',
+          source: 'landsd-labels',
+          paint: {
+            'raster-brightness-min': 0.28,
+            'raster-contrast': 0.25,
+            'raster-opacity': 0.85
+          }
+        });
+      } else if (mode === 'satellite') {
+        layers.push({
+          id: 'base-raster',
+          type: 'raster',
+          source: 'landsd-imagery',
+          paint: { 'raster-opacity': 1 }
+        });
+        layers.push({
+          id: 'label-raster',
+          type: 'raster',
+          source: 'landsd-labels',
+          paint: { 'raster-opacity': 0.95 }
+        });
+      } else {
+        layers.push({
+          id: 'base-raster',
+          type: 'raster',
+          source: 'landsd-basemap',
+          paint: { 'raster-opacity': 1 }
+        });
+        layers.push({
+          id: 'label-raster',
+          type: 'raster',
+          source: 'landsd-labels',
+          paint: { 'raster-opacity': 0.95 }
+        });
+      }
+
+      return { version: 8, sources, layers };
+    }
+
+    function initMapLibre() {
+      if (typeof maplibregl === 'undefined') {
+        showToast('MapLibre GL JS 載入失敗，請檢查網絡連線', 'danger');
+        return;
+      }
+
+      try {
+        const district = DISTRICTS[STATE.districtId];
+        STATE.mlMap = new maplibregl.Map({
+          container: 'maplibre-container',
+          style: buildMapLibreStyle(STATE.mapStyle),
+          center: district.center,
+          zoom: 16.5,
+          pitch: 55,
+          bearing: -15,
+          attributionControl: false
+        });
+
+        STATE.mlMap.on('load', () => {
+          setupMapLibreGameLayers();
+          renderDistrictEntities();
+          syncPlayerPosition();
+          updateSpatialLogic();
+        });
+
+        STATE.mlMap.on('error', () => {});
+
+        STATE.mlMap.on('click', (e) => {
+          if (STATE.movementMode === 'sim' && STATE.clickToMove && !STATE.capturingTurf && !HACK.active) {
+            const prev = STATE.player.coords;
+            const next = [e.lngLat.lng, e.lngLat.lat];
+            updatePlayerHeading(next[0] - prev[0], next[1] - prev[1]);
+            STATE.player.coords = next;
+            syncPlayerPosition();
+            updateSpatialLogic();
+          }
+        });
+      } catch (err) {
+        console.error('MapLibre Init Error:', err);
+        showToast('2.5D 地圖引擎初始化失敗，請確認瀏覽器支援 WebGL', 'danger');
+      }
+    }
+
+    function setupMapLibreGameLayers() {
+      const map = STATE.mlMap;
+      if (!map) return;
+
+      if (!map.getSource('territories')) {
+        map.addSource('territories', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addLayer({
+          id: 'territories-fill',
+          type: 'fill',
+          source: 'territories',
+          paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.24 }
+        });
+        map.addLayer({
+          id: 'territories-outline',
+          type: 'line',
+          source: 'territories',
+          paint: { 'line-color': ['get', 'color'], 'line-width': 2.5, 'line-dasharray': [2, 1.5] }
+        });
+      }
+
+      if (!map.getSource('drift-ring')) {
+        map.addSource('drift-ring', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addLayer({
+          id: 'drift-ring-fill',
+          type: 'fill',
+          source: 'drift-ring',
+          paint: { 'fill-color': '#22d3ee', 'fill-opacity': 0.09 }
+        });
+        map.addLayer({
+          id: 'drift-ring-line',
+          type: 'line',
+          source: 'drift-ring',
+          paint: { 'line-color': '#22d3ee', 'line-width': 1.8, 'line-dasharray': [3, 2] }
+        });
+      }
+
+      if (!map.getSource('wanted-ring')) {
+        map.addSource('wanted-ring', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addLayer({
+          id: 'wanted-ring-fill',
+          type: 'fill',
+          source: 'wanted-ring',
+          paint: { 'fill-color': '#ef4444', 'fill-opacity': 0.14 }
+        });
+        map.addLayer({
+          id: 'wanted-ring-line',
+          type: 'line',
+          source: 'wanted-ring',
+          paint: { 'line-color': '#ef4444', 'line-width': 3, 'line-dasharray': [4, 2] }
+        });
+      }
+
+      if (!map.getSource('gta-route')) {
+        map.addSource('gta-route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addLayer({
+          id: 'gta-route-glow',
+          type: 'line',
+          source: 'gta-route',
+          paint: { 'line-color': '#facc15', 'line-width': 8, 'line-opacity': 0.35 }
+        });
+        map.addLayer({
+          id: 'gta-route-line',
+          type: 'line',
+          source: 'gta-route',
+          paint: { 'line-color': '#facc15', 'line-width': 4, 'line-opacity': 0.95 }
+        });
+      }
+    }
+
+    function renderRouteOnMapLibre() {
+      if (!STATE.mlMap || !STATE.mlMap.getSource('gta-route')) return;
+      if (STATE.activeRouteCoords && STATE.activeRouteCoords.length > 1) {
+        STATE.mlMap.getSource('gta-route').setData({
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: STATE.activeRouteCoords }
+        });
+      } else {
+        STATE.mlMap.getSource('gta-route').setData({ type: 'FeatureCollection', features: [] });
+      }
+    }
+
+    // ============================================================================
+    // CESIUMJS 3D ENGINE (REAL HK 3D PHOTOGRAMMETRY + LANDSD API KEY)
+    // ============================================================================
+    function applyCesiumBaseImagery(styleMode) {
+      const viewer = STATE.cesiumViewer;
+      if (!viewer) return;
+
+      viewer.imageryLayers.removeAll();
+      const tilingScheme = new Cesium.WebMercatorTilingScheme();
+
+      // 1. Global fallback layer underneath so areas outside HK or loading tiles are never pitch black
+      const fallbackUrl = styleMode === 'dark'
+        ? 'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png'
+        : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+      viewer.imageryLayers.addImageryProvider(
+        new Cesium.UrlTemplateImageryProvider({
+          url: fallbackUrl,
+          maximumLevel: 19,
+          tilingScheme
+        })
+      );
+
+      // 2. Hong Kong Lands Department Imagery / Basemap (covers HK region)
+      const baseUrl = styleMode === 'satellite'
+        ? LANDSD_ENDPOINTS.imagery
+        : LANDSD_ENDPOINTS.basemap;
+
+      const landsdProvider = new Cesium.UrlTemplateImageryProvider({
+        url: baseUrl,
+        minimumLevel: 10,
+        maximumLevel: 19,
+        tilingScheme,
+        rectangle: Cesium.Rectangle.fromDegrees(113.8, 22.12, 114.48, 22.58),
+        credit: 'Map from Lands Department (HKSAR)'
+      });
+
+      const baseLayer = viewer.imageryLayers.addImageryProvider(landsdProvider);
+
+      if (styleMode === 'dark') {
+        baseLayer.brightness = 0.55;
+        baseLayer.contrast = 1.25;
+        baseLayer.saturation = 0.35;
+      }
+
+      // 3. Hong Kong Traditional Chinese Labels
+      const labelLayer = viewer.imageryLayers.addImageryProvider(
+        new Cesium.UrlTemplateImageryProvider({
+          url: LANDSD_ENDPOINTS.labelTC,
+          minimumLevel: 10,
+          maximumLevel: 19,
+          tilingScheme,
+          rectangle: Cesium.Rectangle.fromDegrees(113.8, 22.12, 114.48, 22.58)
+        })
+      );
+      labelLayer.alpha = styleMode === 'dark' ? 0.85 : 0.95;
+    }
+
+    function initCesiumIfNeeded(autoLoadSavedKey = true) {
+      if (STATE.cesiumViewer) return true;
+      if (typeof Cesium === 'undefined') {
+        showToast('CesiumJS 載入失敗，請檢查網絡連線', 'danger');
+        return false;
+      }
+
+      try {
+        STATE.cesiumViewer = new Cesium.Viewer('cesium-container', {
+          baseLayer: false,
+          terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+          timeline: false,
+          animation: false,
+          geocoder: false,
+          homeButton: false,
+          sceneModePicker: false,
+          baseLayerPicker: false,
+          navigationHelpButton: false,
+          fullscreenButton: false,
+          infoBox: false,
+          selectionIndicator: false
+        });
+
+        // Surface any WebGL / Worker error directly in status pill instead of silent black screen
+        STATE.cesiumViewer.scene.renderError.addEventListener((_scene, err) => {
+          console.error('Cesium Render Error:', err);
+          updateCesiumStatus(`❌ 3D 渲染錯誤：${err && err.message ? err.message : 'WebGL / Worker 受限'}`, false);
+        });
+
+        // Keep globe brightly lit regardless of local time & ensure sky/globe visibility
+        STATE.cesiumViewer.clock.currentTime = Cesium.JulianDate.fromIso8601('2026-06-15T03:00:00Z');
+        STATE.cesiumViewer.clock.shouldAnimate = false;
+
+        const scene = STATE.cesiumViewer.scene;
+        scene.globe.show = true;
+        scene.globe.enableLighting = false;
+        scene.globe.baseColor = Cesium.Color.fromCssColorString('#1e293b');
+        scene.globe.depthTestAgainstTerrain = false;
+        scene.highDynamicRange = false;
+        scene.fog.enabled = false;
+        if (scene.skyAtmosphere) scene.skyAtmosphere.show = true;
+
+        applyCesiumBaseImagery(STATE.mapStyle);
+
+        const handler = new Cesium.ScreenSpaceEventHandler(STATE.cesiumViewer.scene.canvas);
+        handler.setInputAction((click) => {
+          if (STATE.engine !== 'cesium' || STATE.movementMode !== 'sim' || !STATE.clickToMove || STATE.capturingTurf || HACK.active) return;
+
+          let cartesian = null;
+          if (STATE.cesiumViewer.scene.pickPositionSupported) {
+            cartesian = STATE.cesiumViewer.scene.pickPosition(click.position);
+          }
+          if (!Cesium.defined(cartesian)) {
+            cartesian = STATE.cesiumViewer.camera.pickEllipsoid(click.position, STATE.cesiumViewer.scene.globe.ellipsoid);
+          }
+          if (Cesium.defined(cartesian)) {
+            const carto = Cesium.Cartographic.fromCartesian(cartesian);
+            const prev = STATE.player.coords;
+            const next = [Cesium.Math.toDegrees(carto.longitude), Cesium.Math.toDegrees(carto.latitude)];
+            updatePlayerHeading(next[0] - prev[0], next[1] - prev[1]);
+            STATE.player.coords = next;
+            syncPlayerPosition();
+            updateSpatialLogic();
+          }
+        }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+        // Snap immediately to Hong Kong on first load so camera does not start in outer space
+        const [lng, lat] = STATE.player.coords;
+        STATE.cesiumViewer.camera.setView({
+          destination: Cesium.Cartesian3.fromDegrees(lng, lat - 0.0032, 340),
+          orientation: {
+            heading: Cesium.Math.toRadians(0),
+            pitch: Cesium.Math.toRadians(-35),
+            roll: 0.0
+          }
+        });
+
+        syncAllCesiumEntities();
+
+        if (autoLoadSavedKey && STATE.landsdApiKey) {
+          loadLandsD3DTiles(STATE.landsdApiKey);
+        }
+        return true;
+      } catch (err) {
+        console.error('Cesium Init Error:', err);
+        showToast('3D 引擎初始化失敗，請檢查瀏覽器 WebGL 支援', 'danger');
+        return false;
+      }
+    }
+
+    async function loadLandsD3DTiles(apiKey) {
+      const cleanKey = (apiKey || '').trim();
+      if (!cleanKey) {
+        updateCesiumStatus('⚠️ 尚未設定地政 3D API Key（僅顯示衛星底圖）', false);
+        return;
+      }
+
+      if (!initCesiumIfNeeded(false)) return;
+      const viewer = STATE.cesiumViewer;
+      const reqId = ++STATE.tilesetLoadSeq;
+
+      updateCesiumStatus('⏳ 正在載入香港地政總署 3D 實景建築模型...', false);
+      const modalStatus = document.getElementById('api-modal-status');
+      if (modalStatus) modalStatus.textContent = '⏳ 正在連接地政總署 3D Tiles 伺服器...';
+
+      try {
+        if (STATE.cesium3DTileset) {
+          viewer.scene.primitives.remove(STATE.cesium3DTileset);
+          STATE.cesium3DTileset = null;
+        }
+
+        const tilesetUrl = LANDSD_ENDPOINTS.tiles3D(cleanKey);
+        const tileset = await Cesium.Cesium3DTileset.fromUrl(tilesetUrl, {
+          maximumScreenSpaceError: 12,
+          dynamicScreenSpaceError: true
+        });
+
+        if (reqId !== STATE.tilesetLoadSeq) {
+          tileset.destroy();
+          return;
+        }
+
+        let tileFailReported = false;
+        tileset.tileFailed.addEventListener((error) => {
+          console.error('3D Tile load error:', error);
+          if (!tileFailReported) {
+            tileFailReported = true;
+            updateCesiumStatus('⚠️ 部分 3D 建築區塊載入失敗（請檢查網絡或 Key 配額）', false);
+          }
+        });
+
+        viewer.scene.primitives.add(tileset);
+        STATE.cesium3DTileset = tileset;
+
+        updateCesiumStatus('✅ 香港 3D 實景建築已載入 (地政總署)', true);
+        if (modalStatus) modalStatus.textContent = '✅ 成功載入香港 3D 實景建築模型！';
+        showToast('🏙️ 香港地政 3D 實景建築載入成功！', 'success');
+        flyCesiumToPlayer();
+      } catch (err) {
+        if (reqId !== STATE.tilesetLoadSeq) return;
+        console.error('LandsD 3D Tileset Error:', err);
+        updateCesiumStatus('❌ 3D 建築載入失敗（請檢查 API Key 是否有效），已維持衛星 3D 模式', false);
+        if (modalStatus) modalStatus.textContent = '❌ 無法載入 3D Tileset：請確認你的 API Key 正確且具備 3D Visualisation Map 權限。';
+        showToast('3D 建築載入失敗，已保留衛星 3D 模式與遊戲物件', 'warn');
+      }
+    }
+
+    function updateCesiumStatus(text, isOk) {
+      const el = document.getElementById('cesium-status-text');
+      if (el) {
+        el.textContent = text;
+        el.className = isOk ? 'text-emerald-300 font-bold truncate' : 'text-yellow-200 truncate';
+      }
+    }
+
+    function flyCesiumToPlayer() {
+      if (!STATE.cesiumViewer) return;
+      const [lng, lat] = STATE.player.coords;
+      STATE.cesiumViewer.camera.flyTo({
+        destination: Cesium.Cartesian3.fromDegrees(lng, lat - 0.0032, 340),
+        orientation: {
+          heading: Cesium.Math.toRadians(0),
+          pitch: Cesium.Math.toRadians(-35),
+          roll: 0.0
+        },
+        duration: 1.0
+      });
+    }
+
+    function syncAllCesiumEntities() {
+      const viewer = STATE.cesiumViewer;
+      if (!viewer) return;
+      viewer.entities.removeAll();
+      STATE.cesiumEntities.police = {};
+      STATE.cesiumEntities.route = null;
+
+      const district = DISTRICTS[STATE.districtId];
+
+      // 1. Gang Territory Polygons
+      district.territories.forEach((t) => {
+        const flat = [];
+        t.coords[0].forEach(pt => { flat.push(pt[0], pt[1]); });
+        const hex = t.captured ? '#22d3ee' : t.color;
+        const cssCol = Cesium.Color.fromCssColorString(hex);
+        viewer.entities.add({
+          id: `turf-${t.id}`,
+          polygon: {
+            hierarchy: Cesium.Cartesian3.fromDegreesArray(flat),
+            material: cssCol.withAlpha(0.28),
+            classificationType: Cesium.ClassificationType.BOTH
+          },
+          polyline: {
+            positions: Cesium.Cartesian3.fromDegreesArray(flat),
+            width: 3,
+            clampToGround: true,
+            material: cssCol.withAlpha(0.95)
+          }
+        });
+      });
+
+      // 2. Mission Laser Beacons
+      district.missions.forEach((m) => {
+        if (m.completed) return;
+        const [lng, lat] = m.coords;
+        viewer.entities.add({
+          id: `mission-beam-${m.id}`,
+          polyline: {
+            positions: Cesium.Cartesian3.fromDegreesArrayHeights([lng, lat, 0, lng, lat, 260]),
+            width: 6,
+            material: new Cesium.PolylineGlowMaterialProperty({
+              glowPower: 0.35,
+              color: Cesium.Color.YELLOW
+            })
+          },
+          position: Cesium.Cartesian3.fromDegrees(lng, lat, 270),
+          label: {
+            text: `★ ${m.title}`,
+            font: 'bold 13px Noto Sans TC, sans-serif',
+            fillColor: Cesium.Color.YELLOW,
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 3,
+            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+            pixelOffset: new Cesium.Cartesian2(0, -10),
+            disableDepthTestDistance: Number.POSITIVE_INFINITY
+          }
+        });
+      });
+
+      // 3. Safe House Marker
+      const [shLng, shLat] = district.safeHouse.coords;
+      viewer.entities.add({
+        id: 'safehouse-3d',
+        position: Cesium.Cartesian3.fromDegrees(shLng, shLat, 35),
+        point: {
+          pixelSize: 16,
+          color: Cesium.Color.LIMEGREEN,
+          outlineColor: Cesium.Color.WHITE,
+          outlineWidth: 2,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        },
+        label: {
+          text: '🛡️ 安全屋',
+          font: 'bold 12px Noto Sans TC, sans-serif',
+          fillColor: Cesium.Color.LIMEGREEN,
+          outlineColor: Cesium.Color.BLACK,
+          outlineWidth: 2,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          pixelOffset: new Cesium.Cartesian2(0, -18),
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        }
+      });
+
+      // 4. Player Marker + 40m Drift Ring
+      const [pLng, pLat] = STATE.player.coords;
+      STATE.cesiumEntities.driftRing = viewer.entities.add({
+        id: 'drift-ring-3d',
+        position: new Cesium.CallbackProperty(
+          () => Cesium.Cartesian3.fromDegrees(STATE.player.coords[0], STATE.player.coords[1]),
+          false
+        ),
+        ellipse: {
+          semiMajorAxis: 40,
+          semiMinorAxis: 40,
+          material: Cesium.Color.CYAN.withAlpha(0.14),
+          classificationType: Cesium.ClassificationType.BOTH
+        }
+      });
+
+      STATE.cesiumEntities.player = viewer.entities.add({
+        id: 'player-3d',
+        position: Cesium.Cartesian3.fromDegrees(pLng, pLat, 25),
+        point: {
+          pixelSize: 16,
+          color: Cesium.Color.CYAN,
+          outlineColor: Cesium.Color.WHITE,
+          outlineWidth: 3,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        }
+      });
+
+      // 5. Wanted Zone 250m Flashing Circle
+      const wantedOrigin = STATE.player.wantedOrigin || STATE.player.coords;
+      STATE.cesiumEntities.wantedRing = viewer.entities.add({
+        id: 'wanted-ring-3d',
+        show: STATE.player.wanted > 0 && Boolean(STATE.player.wantedOrigin),
+        position: Cesium.Cartesian3.fromDegrees(wantedOrigin[0], wantedOrigin[1]),
+        ellipse: {
+          semiMajorAxis: 250,
+          semiMinorAxis: 250,
+          material: new Cesium.ColorMaterialProperty(
+            new Cesium.CallbackProperty(
+              () => (sirenToggle ? Cesium.Color.RED : Cesium.Color.DODGERBLUE).withAlpha(0.18),
+              false
+            )
+          ),
+          classificationType: Cesium.ClassificationType.BOTH
+        }
+      });
+
+      // 6. Police Patrol Units
+      district.patrols.forEach((p) => {
+        STATE.cesiumEntities.police[p.id] = viewer.entities.add({
+          id: `police-${p.id}`,
+          position: Cesium.Cartesian3.fromDegrees(p.coords[0], p.coords[1], 25),
+          point: {
+            pixelSize: 14,
+            color: Cesium.Color.RED,
+            outlineColor: Cesium.Color.BLUE,
+            outlineWidth: 3,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY
+          }
+        });
+      });
+
+      // 7. Active Route Line
+      renderRouteOnCesium();
+    }
+
+    function renderRouteOnCesium() {
+      const viewer = STATE.cesiumViewer;
+      if (!viewer) return;
+      if (STATE.cesiumEntities.route) {
+        viewer.entities.remove(STATE.cesiumEntities.route);
+        STATE.cesiumEntities.route = null;
+      }
+      if (STATE.activeRouteCoords && STATE.activeRouteCoords.length > 1) {
+        const flatRoute = [];
+        STATE.activeRouteCoords.forEach(c => flatRoute.push(c[0], c[1]));
+        STATE.cesiumEntities.route = viewer.entities.add({
+          id: 'route-3d',
+          polyline: {
+            positions: Cesium.Cartesian3.fromDegreesArray(flatRoute),
+            width: 6,
+            clampToGround: true,
+            material: new Cesium.PolylineGlowMaterialProperty({
+              glowPower: 0.25,
+              color: Cesium.Color.YELLOW
+            })
+          }
+        });
+      }
+    }
+
+    // ============================================================================
+    // RENDER ENTITIES & SYNC POSITIONS
+    // ============================================================================
+    function renderDistrictEntities() {
+      const district = DISTRICTS[STATE.districtId];
+      const map = STATE.mlMap;
+
+      if (map && map.getSource('territories')) {
+        const features = district.territories.map((t) => ({
+          type: 'Feature',
+          properties: { id: t.id, name: t.name, color: t.captured ? '#22d3ee' : t.color },
+          geometry: { type: 'Polygon', coordinates: t.coords }
+        }));
+        map.getSource('territories').setData({ type: 'FeatureCollection', features });
+      }
+
+      STATE.mlMissionMarkers.forEach(m => m.remove());
+      STATE.mlMissionMarkers = [];
+      if (STATE.mlSafeHouseMarker) {
+        STATE.mlSafeHouseMarker.remove();
+        STATE.mlSafeHouseMarker = null;
+      }
+      Object.values(STATE.mlPoliceMarkers).forEach(m => m.remove());
+      STATE.mlPoliceMarkers = {};
+
+      if (!STATE.mlPlayerMarker && map) {
+        const el = document.createElement('div');
+        el.className = 'player-marker';
+        STATE.mlPlayerMarker = new maplibregl.Marker({ element: el, rotationAlignment: 'map' })
+          .setLngLat(STATE.player.coords)
+          .setRotation(STATE.player.heading)
+          .addTo(map);
+      } else if (STATE.mlPlayerMarker) {
+        STATE.mlPlayerMarker.setLngLat(STATE.player.coords);
+        STATE.mlPlayerMarker.setRotation(STATE.player.heading);
+      }
+
+      if (map) {
+        district.missions.forEach((m) => {
+          if (m.completed) return;
+          const el = document.createElement('div');
+          el.className = 'mission-marker';
+          el.textContent = '$';
+          el.title = m.title;
+          el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            STATE.activeMissionId = m.id;
+            showToast(`已鎖定任務：${m.title}`, 'warn');
+            calculateRouteTo(m.coords);
+            updateSpatialLogic();
+          });
+          const mk = new maplibregl.Marker({ element: el }).setLngLat(m.coords).addTo(map);
+          STATE.mlMissionMarkers.push(mk);
+        });
+
+        const shEl = document.createElement('div');
+        shEl.className = 'safehouse-marker';
+        shEl.textContent = '🛡️';
+        shEl.title = district.safeHouse.name;
+        shEl.addEventListener('click', (e) => {
+          e.stopPropagation();
+          calculateRouteTo(district.safeHouse.coords);
+          showToast(`導航至：${district.safeHouse.name}`, 'success');
+        });
+        STATE.mlSafeHouseMarker = new maplibregl.Marker({ element: shEl })
+          .setLngLat(district.safeHouse.coords)
+          .addTo(map);
+
+        district.patrols.forEach((p) => {
+          const pEl = document.createElement('div');
+          pEl.className = 'police-marker';
+          STATE.mlPoliceMarkers[p.id] = new maplibregl.Marker({ element: pEl })
+            .setLngLat(p.coords)
+            .addTo(map);
+        });
+      }
+
+      if (STATE.cesiumViewer) {
+        syncAllCesiumEntities();
+      }
+    }
+
+    function updatePlayerHeading(dLng, dLat) {
+      if (dLng === 0 && dLat === 0) return;
+      STATE.player.heading = (Math.atan2(dLng, dLat) * 180) / Math.PI;
+    }
+
+    function syncPlayerPosition(deltaLng = 0, deltaLat = 0) {
+      const [lng, lat] = STATE.player.coords;
+
+      if (STATE.mlPlayerMarker) {
+        STATE.mlPlayerMarker.setLngLat([lng, lat]);
+        STATE.mlPlayerMarker.setRotation(STATE.player.heading);
+      }
+      if (STATE.mlMap && STATE.mlMap.getSource('drift-ring') && typeof turf !== 'undefined') {
+        const ring = turf.circle([lng, lat], 0.04, { steps: 36, units: 'kilometers' });
+        STATE.mlMap.getSource('drift-ring').setData(ring);
+      }
+      if (STATE.mlMap && STATE.followCamera && STATE.engine === 'maplibre') {
+        STATE.mlMap.easeTo({ center: [lng, lat], duration: 140, easing: (t) => t });
+      }
+
+      if (STATE.cesiumViewer && STATE.cesiumEntities.player) {
+        STATE.cesiumEntities.player.position = Cesium.Cartesian3.fromDegrees(lng, lat, 25);
+
+        if (STATE.engine === 'cesium' && STATE.followCamera && (deltaLng !== 0 || deltaLat !== 0)) {
+          const camCarto = Cesium.Cartographic.fromCartesian(STATE.cesiumViewer.camera.position);
+          if (camCarto) {
+            STATE.cesiumViewer.camera.setView({
+              destination: Cesium.Cartesian3.fromDegrees(
+                Cesium.Math.toDegrees(camCarto.longitude) + deltaLng,
+                Cesium.Math.toDegrees(camCarto.latitude) + deltaLat,
+                camCarto.height
+              ),
+              orientation: {
+                heading: STATE.cesiumViewer.camera.heading,
+                pitch: STATE.cesiumViewer.camera.pitch,
+                roll: STATE.cesiumViewer.camera.roll
+              }
+            });
+          }
+        }
+      }
+
+      updateHUD();
+    }
+
+    // ============================================================================
+    // TURF.JS SPATIAL COMPUTING (TERRITORY, MISSIONS, WANTED ZONE, SAFE HOUSE)
+    // ============================================================================
+    function updateSpatialLogic() {
+      if (typeof turf === 'undefined') return;
+      const district = DISTRICTS[STATE.districtId];
+      const playerPt = turf.point(STATE.player.coords);
+
+      let foundTurf = null;
+      for (const t of district.territories) {
+        const poly = turf.polygon(t.coords);
+        if (turf.booleanPointInPolygon(playerPt, poly)) {
+          foundTurf = t;
+          break;
+        }
+      }
+      STATE.currentTurf = foundTurf;
+
+      if (STATE.capturingTurf && (!foundTurf || foundTurf.id !== STATE.captureTargetTurfId)) {
+        cancelTurfCapture('已離開地盤範圍，佔領中止');
+      }
+
+      const turfDot = document.getElementById('hud-turf-dot');
+      const turfName = document.getElementById('hud-turf-name');
+      const btnTurf = document.getElementById('btn-action-turf');
+
+      if (foundTurf) {
+        turfDot.style.backgroundColor = foundTurf.captured ? '#22d3ee' : foundTurf.color;
+        turfName.textContent = foundTurf.captured
+          ? `${foundTurf.name} (我方控制)`
+          : `${foundTurf.name} (${foundTurf.owner})`;
+        if (!foundTurf.captured && !STATE.capturingTurf) {
+          btnTurf.classList.remove('hidden');
+        } else {
+          btnTurf.classList.add('hidden');
+        }
+      } else {
+        turfDot.style.backgroundColor = '#94a3b8';
+        turfName.textContent = `${district.name}・中立街道`;
+        btnTurf.classList.add('hidden');
+      }
+
+      let activeMission = district.missions.find(m => m.id === STATE.activeMissionId && !m.completed);
+      if (!activeMission) {
+        activeMission = district.missions.find(m => !m.completed);
+        STATE.activeMissionId = activeMission ? activeMission.id : null;
+      }
+
+      const btnMission = document.getElementById('btn-action-mission');
+      if (activeMission) {
+        const distKm = turf.distance(playerPt, turf.point(activeMission.coords), { units: 'kilometers' });
+        const distM = Math.round(distKm * 1000);
+        document.getElementById('mission-title').textContent = activeMission.title;
+        document.getElementById('mission-desc').textContent = activeMission.desc;
+        document.getElementById('mission-dist').textContent = `${distM} m`;
+
+        if (distM <= 50 && !STATE.capturingTurf && !HACK.active) {
+          btnMission.classList.remove('hidden');
+        } else {
+          btnMission.classList.add('hidden');
+        }
+      } else {
+        document.getElementById('mission-title').textContent = '本區任務已全數完成';
+        document.getElementById('mission-desc').textContent = '可切換至其他香港地區繼續行動！';
+        document.getElementById('mission-dist').textContent = 'DONE';
+        btnMission.classList.add('hidden');
+      }
+
+      const shDistM = Math.round(turf.distance(playerPt, turf.point(district.safeHouse.coords), { units: 'kilometers' }) * 1000);
+      const btnSafe = document.getElementById('btn-action-safehouse');
+      if (shDistM <= 50 && !STATE.capturingTurf && !HACK.active) {
+        const needsRecovery = STATE.player.wanted > 0 || STATE.player.hp < 100 || STATE.player.armor < 100;
+        btnSafe.textContent = needsRecovery
+          ? '🛡️ 進入安全屋 (消除通緝 + 回血)'
+          : '🛡️ 安全屋待命 (狀態已滿)';
+        btnSafe.classList.remove('hidden');
+      } else {
+        btnSafe.classList.add('hidden');
+      }
+
+      if (STATE.player.wanted > 0 && STATE.player.wantedOrigin) {
+        const escapeDistM = turf.distance(playerPt, turf.point(STATE.player.wantedOrigin), { units: 'kilometers' }) * 1000;
+        if (escapeDistM > 250) {
+          clearWantedLevel('成功逃出 250m 通緝警戒圈！');
+        }
+      }
+    }
+
+    // ============================================================================
+    // GTA TACTICAL ROUTE LINE (OSRM + SEAMLESS DIRECT FALLBACK)
+    // ============================================================================
+    function clearActiveRoute() {
+      STATE.routeRequestSeq += 1;
+      STATE.activeRouteCoords = null;
+      renderRouteOnMapLibre();
+      renderRouteOnCesium();
+    }
+
+    async function calculateRouteTo(destCoords) {
+      const reqId = ++STATE.routeRequestSeq;
+      const [sLng, sLat] = STATE.player.coords;
+      const [dLng, dLat] = destCoords;
+      const url = `https://router.project-osrm.org/route/v1/foot/${sLng},${sLat};${dLng},${dLat}?overview=full&geometries=geojson`;
+
+      let routeCoords = [[sLng, sLat], [dLng, dLat]];
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 3500);
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timeoutId);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.routes && data.routes[0] && data.routes[0].geometry) {
+            routeCoords = data.routes[0].geometry.coordinates;
+          }
+        }
+      } catch (_e) {
+        // Fallback to direct tactical line
+      }
+
+      if (reqId !== STATE.routeRequestSeq) return;
+
+      STATE.activeRouteCoords = routeCoords;
+      renderRouteOnMapLibre();
+      renderRouteOnCesium();
+    }
+
+    // ============================================================================
+    // WANTED LEVEL, POLICE AI & BUSTED MECHANIC
+    // ============================================================================
+    function addWantedStars(amount) {
+      STATE.player.wanted = Math.min(5, STATE.player.wanted + amount);
+      STATE.player.wantedOrigin = [...STATE.player.coords];
+      updateWantedZoneVisual();
+      updateHUD();
+      showToast(`🚨 通緝等級提升至 ${STATE.player.wanted} 顆星！快逃出紅圈或前往安全屋`, 'danger');
+    }
+
+    function resetWantedStateSilently() {
+      STATE.player.wanted = 0;
+      STATE.player.wantedOrigin = null;
+      if (STATE.mlMap && STATE.mlMap.getSource('wanted-ring')) {
+        STATE.mlMap.getSource('wanted-ring').setData({ type: 'FeatureCollection', features: [] });
+      }
+      if (STATE.cesiumEntities.wantedRing) {
+        STATE.cesiumEntities.wantedRing.show = false;
+      }
+      updateHUD();
+    }
+
+    function clearWantedLevel(reason = '通緝已解除') {
+      resetWantedStateSilently();
+      showGtaBanner('通緝解除', reason, 'green');
+    }
+
+    function updateWantedZoneVisual() {
+      if (!STATE.player.wantedOrigin) return;
+      if (STATE.mlMap && STATE.mlMap.getSource('wanted-ring') && typeof turf !== 'undefined') {
+        const circle = turf.circle(STATE.player.wantedOrigin, 0.25, { steps: 48, units: 'kilometers' });
+        STATE.mlMap.getSource('wanted-ring').setData(circle);
+      }
+      if (STATE.cesiumEntities.wantedRing) {
+        STATE.cesiumEntities.wantedRing.position = Cesium.Cartesian3.fromDegrees(
+          STATE.player.wantedOrigin[0],
+          STATE.player.wantedOrigin[1]
+        );
+        STATE.cesiumEntities.wantedRing.show = true;
+      }
+    }
+
+    function handleBusted() {
+      cancelTurfCapture();
+      closeHackMiniGame();
+
+      const district = DISTRICTS[STATE.districtId];
+      const bail = Math.min(STATE.player.cash, 2000);
+      STATE.player.cash -= bail;
+      STATE.player.hp = 100;
+      STATE.player.armor = 50;
+      STATE.player.coords = [...district.safeHouse.coords];
+      resetWantedStateSilently();
+
+      syncPlayerPosition();
+      if (STATE.engine === 'cesium' && STATE.cesiumViewer) {
+        flyCesiumToPlayer();
+      }
+      updateSpatialLogic();
+      showGtaBanner('被捕 BUSTED', `保釋金扣除 HK$ ${bail.toLocaleString()}・已押返安全屋`, 'red');
+    }
+
+    // ============================================================================
+    // TURF CAPTURE (5-SECOND HOLD)
+    // ============================================================================
+    function cancelTurfCapture(reasonMsg = null) {
+      if (STATE.captureTimerId !== null) {
+        clearInterval(STATE.captureTimerId);
+        STATE.captureTimerId = null;
+      }
+      STATE.capturingTurf = false;
+      STATE.captureTargetTurfId = null;
+      document.getElementById('turf-capture-overlay').classList.add('hidden');
+      if (reasonMsg) showToast(reasonMsg, 'warn');
+    }
+
+    function startTurfCapture() {
+      const turfObj = STATE.currentTurf;
+      if (!turfObj || turfObj.captured || STATE.capturingTurf) return;
+
+      STATE.capturingTurf = true;
+      STATE.captureTargetTurfId = turfObj.id;
+      clearMovementInputs();
+
+      const overlay = document.getElementById('turf-capture-overlay');
+      const bar = document.getElementById('capture-progress-bar');
+      const countdown = document.getElementById('capture-countdown');
+      document.getElementById('capture-turf-title').textContent = `正在搶佔：${turfObj.name}`;
+      bar.style.width = '0%';
+      countdown.textContent = '5.0s';
+      overlay.classList.remove('hidden');
+
+      let elapsed = 0;
+      const duration = 5000;
+      STATE.captureTimerId = setInterval(() => {
+        elapsed += 100;
+        const pct = Math.min(100, (elapsed / duration) * 100);
+        bar.style.width = `${pct}%`;
+        countdown.textContent = `${Math.max(0, (duration - elapsed) / 1000).toFixed(1)}s`;
+
+        if (elapsed >= duration) {
+          cancelTurfCapture();
+          turfObj.captured = true;
+          STATE.player.cash += 15000;
+          addWantedStars(2);
+          renderDistrictEntities();
+          updateSpatialLogic();
+          showGtaBanner('地盤已佔領', `${turfObj.name} 歸入我方控制！獎勵 +HK$ 15,000`, 'cyan');
+        }
+      }, 100);
+    }
+
+    // ============================================================================
+    // SIGNAL HACK MINI-GAME (3 HITS IN TARGET ZONE, DELTA-TIME NORMALIZED)
+    // ============================================================================
+    const HACK = {
+      active: false,
+      mission: null,
+      pos: 0,
+      dir: 1,
+      speedPerSec: 95,
+      hits: 0,
+      lastTs: 0,
+      rafId: null
+    };
+
+    function openHackMiniGame() {
+      const district = DISTRICTS[STATE.districtId];
+      const mission = district.missions.find(m => m.id === STATE.activeMissionId && !m.completed);
+      if (!mission) return;
+
+      clearMovementInputs();
+      HACK.active = true;
+      HACK.mission = mission;
+      HACK.pos = 0;
+      HACK.dir = 1;
+      HACK.hits = 0;
+      HACK.speedPerSec = 95;
+      HACK.lastTs = performance.now();
+
+      document.getElementById('hack-mission-name').textContent = mission.title;
+      const feedback = document.getElementById('hack-feedback');
+      feedback.textContent = '準備鎖定加密頻率...';
+      feedback.className = 'text-center text-xs font-bold text-cyan-300 h-5 mt-2';
+      updateHackDots();
+      document.getElementById('hack-modal').classList.remove('hidden');
+
+      const loop = (now) => {
+        if (!HACK.active) return;
+        const dt = Math.min(0.05, (now - HACK.lastTs) / 1000);
+        HACK.lastTs = now;
+
+        HACK.pos += HACK.dir * HACK.speedPerSec * dt;
+        if (HACK.pos >= 97) { HACK.pos = 97; HACK.dir = -1; }
+        if (HACK.pos <= 0) { HACK.pos = 0; HACK.dir = 1; }
+        document.getElementById('hack-cursor').style.left = `${HACK.pos}%`;
+        HACK.rafId = requestAnimationFrame(loop);
+      };
+      HACK.rafId = requestAnimationFrame(loop);
+    }
+
+    function updateHackDots() {
+      for (let i = 1; i <= 3; i++) {
+        const dot = document.getElementById(`hack-dot-${i}`);
+        dot.className = i <= HACK.hits
+          ? 'w-8 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_#10b981]'
+          : 'w-8 h-2.5 rounded-full bg-slate-700 border border-slate-500';
+      }
+    }
+
+    function triggerHackHit() {
+      if (!HACK.active) return;
+      const feedback = document.getElementById('hack-feedback');
+      if (HACK.pos >= 36 && HACK.pos <= 62) {
+        HACK.hits += 1;
+        HACK.speedPerSec += 28;
+        updateHackDots();
+        feedback.textContent = `✅ 鎖定成功 (${HACK.hits}/3)`;
+        feedback.className = 'text-center text-xs font-bold text-emerald-400 h-5 mt-2';
+
+        if (HACK.hits >= 3) {
+          const completedMission = HACK.mission;
+          closeHackMiniGame();
+          completedMission.completed = true;
+          STATE.player.cash += completedMission.reward;
+          clearActiveRoute();
+          addWantedStars(1);
+          renderDistrictEntities();
+          updateSpatialLogic();
+          showGtaBanner('任務完成 MISSION PASSED', `${completedMission.title}・獲得 +HK$ ${completedMission.reward.toLocaleString()}`, 'yellow');
+        }
+      } else {
+        feedback.textContent = '❌ 訊號偏移！請對準綠色區域';
+        feedback.className = 'text-center text-xs font-bold text-red-400 h-5 mt-2';
+      }
+    }
+
+    function closeHackMiniGame() {
+      HACK.active = false;
+      if (HACK.rafId !== null) {
+        cancelAnimationFrame(HACK.rafId);
+        HACK.rafId = null;
+      }
+      document.getElementById('hack-modal').classList.add('hidden');
+    }
+
+    // ============================================================================
+    // CONTINUOUS GAME LOOP (MOVEMENT + POLICE PATROL AI)
+    // ============================================================================
+    function startGameLoop() {
+      setInterval(() => {
+        const apiModalOpen = !document.getElementById('api-modal').classList.contains('hidden');
+        if (STATE.movementMode === 'sim' && !STATE.capturingTurf && !HACK.active && !apiModalOpen) {
+          const step = 0.00014;
+          let vx = 0, vy = 0;
+
+          if (STATE.keysPressed['KeyW'] || STATE.keysPressed['ArrowUp'] || STATE.dpadDir === 'N') vy += 1;
+          if (STATE.keysPressed['KeyS'] || STATE.keysPressed['ArrowDown'] || STATE.dpadDir === 'S') vy -= 1;
+          if (STATE.keysPressed['KeyA'] || STATE.keysPressed['ArrowLeft'] || STATE.dpadDir === 'W') vx -= 1;
+          if (STATE.keysPressed['KeyD'] || STATE.keysPressed['ArrowRight'] || STATE.dpadDir === 'E') vx += 1;
+
+          if (vx !== 0 || vy !== 0) {
+            const mag = Math.hypot(vx, vy);
+            const dLng = (vx / mag) * step;
+            const dLat = (vy / mag) * step;
+            updatePlayerHeading(dLng, dLat);
+            STATE.player.coords = [STATE.player.coords[0] + dLng, STATE.player.coords[1] + dLat];
+            syncPlayerPosition(dLng, dLat);
+            updateSpatialLogic();
+          }
+        }
+
+        const district = DISTRICTS[STATE.districtId];
+        const playerPt = typeof turf !== 'undefined' ? turf.point(STATE.player.coords) : null;
+
+        district.patrols.forEach((p) => {
+          if (!p.home) p.home = [...p.coords];
+
+          if (STATE.player.wanted > 0) {
+            const dx = STATE.player.coords[0] - p.coords[0];
+            const dy = STATE.player.coords[1] - p.coords[1];
+            const dist = Math.hypot(dx, dy) || 0.0001;
+            const chaseSpeed = 0.000075 + (STATE.player.wanted * 0.000012);
+            p.coords[0] += (dx / dist) * chaseSpeed;
+            p.coords[1] += (dy / dist) * chaseSpeed;
+
+            if (playerPt) {
+              const pDistM = turf.distance(playerPt, turf.point(p.coords), { units: 'kilometers' }) * 1000;
+              if (pDistM <= 35) {
+                if (STATE.player.armor > 0) {
+                  STATE.player.armor = Math.max(0, STATE.player.armor - 4);
+                } else {
+                  STATE.player.hp = Math.max(0, STATE.player.hp - 6);
+                }
+                updateHUD();
+                if (STATE.player.hp <= 0) {
+                  handleBusted();
+                }
+              }
+            }
+          } else {
+            p.angle += 0.04;
+            const targetLng = p.home[0] + Math.cos(p.angle) * 0.0011;
+            const targetLat = p.home[1] + Math.sin(p.angle) * 0.0009;
+            const dx = targetLng - p.coords[0];
+            const dy = targetLat - p.coords[1];
+            const dist = Math.hypot(dx, dy);
+            const patrolSpeed = 0.000055;
+            if (dist > patrolSpeed) {
+              p.coords[0] += (dx / dist) * patrolSpeed;
+              p.coords[1] += (dy / dist) * patrolSpeed;
+            } else {
+              p.coords[0] = targetLng;
+              p.coords[1] = targetLat;
+            }
+          }
+
+          if (STATE.mlPoliceMarkers[p.id]) {
+            STATE.mlPoliceMarkers[p.id].setLngLat(p.coords);
+          }
+          if (STATE.cesiumEntities.police[p.id]) {
+            STATE.cesiumEntities.police[p.id].position = Cesium.Cartesian3.fromDegrees(p.coords[0], p.coords[1], 25);
+          }
+        });
+
+        if (STATE.player.wanted > 0) {
+          sirenToggle = !sirenToggle;
+          if (STATE.mlMap && STATE.mlMap.getLayer('wanted-ring-line')) {
+            const col = sirenToggle ? '#ef4444' : '#3b82f6';
+            STATE.mlMap.setPaintProperty('wanted-ring-line', 'line-color', col);
+            STATE.mlMap.setPaintProperty('wanted-ring-fill', 'fill-color', col);
+          }
+        }
+      }, 150);
+    }
+
+    // ============================================================================
+    // EVENT BINDINGS & CONTROLS
+    // ============================================================================
+    function bindUIEvents() {
+      const btnML = document.getElementById('btn-engine-maplibre');
+      const btnCS = document.getElementById('btn-engine-cesium');
+      const mlDiv = document.getElementById('maplibre-container');
+      const csDiv = document.getElementById('cesium-container');
+      const csStatusPill = document.getElementById('cesium-status-pill');
+
+      const switchToCesium = (autoLoadSavedKey = true) => {
+        STATE.engine = 'cesium';
+        mlDiv.style.display = 'none';
+        csDiv.style.display = 'block';
+        csStatusPill.classList.remove('hidden');
+        btnCS.className = 'py-1.5 px-2 rounded-md text-xs font-bold bg-cyan-400 text-slate-950 shadow transition';
+        btnML.className = 'py-1.5 px-2 rounded-md text-xs font-bold text-slate-300 hover:text-white transition';
+        if (initCesiumIfNeeded(autoLoadSavedKey)) {
+          STATE.cesiumViewer.resize();
+          flyCesiumToPlayer();
+        }
+      };
+
+      btnML.addEventListener('click', () => {
+        STATE.engine = 'maplibre';
+        mlDiv.style.display = 'block';
+        csDiv.style.display = 'none';
+        csStatusPill.classList.add('hidden');
+        btnML.className = 'py-1.5 px-2 rounded-md text-xs font-bold bg-yellow-400 text-slate-950 shadow transition';
+        btnCS.className = 'py-1.5 px-2 rounded-md text-xs font-bold text-slate-300 hover:text-white transition';
+        if (STATE.mlMap) STATE.mlMap.resize();
+      });
+
+      btnCS.addEventListener('click', () => switchToCesium(true));
+
+      // District Quick-Jump Selector
+      document.getElementById('district-select').addEventListener('change', (e) => {
+        cancelTurfCapture();
+        closeHackMiniGame();
+        clearActiveRoute();
+        if (STATE.player.wanted > 0) {
+          resetWantedStateSilently();
+        }
+
+        STATE.districtId = e.target.value;
+        const d = DISTRICTS[STATE.districtId];
+        STATE.player.coords = [...d.center];
+        const nextMission = d.missions.find(m => !m.completed);
+        STATE.activeMissionId = nextMission ? nextMission.id : null;
+
+        renderDistrictEntities();
+        syncPlayerPosition();
+        updateSpatialLogic();
+        if (STATE.mlMap) STATE.mlMap.flyTo({ center: d.center, zoom: 16.5, pitch: STATE.is25D ? 55 : 0 });
+        if (STATE.cesiumViewer) flyCesiumToPlayer();
+        showToast(`📍 已傳送至：${d.name}`, 'info');
+        e.target.blur();
+      });
+
+      // MapLibre & Cesium Style Switcher
+      document.getElementById('map-style-select').addEventListener('change', (e) => {
+        STATE.mapStyle = e.target.value;
+        if (STATE.mlMap) {
+          STATE.mlMap.once('style.load', () => {
+            setupMapLibreGameLayers();
+            renderDistrictEntities();
+            syncPlayerPosition();
+            renderRouteOnMapLibre();
+            if (STATE.player.wanted > 0) updateWantedZoneVisual();
+          });
+          STATE.mlMap.setStyle(buildMapLibreStyle(STATE.mapStyle));
+        }
+        if (STATE.cesiumViewer) {
+          applyCesiumBaseImagery(STATE.mapStyle);
+        }
+        e.target.blur();
+      });
+
+      // 2D / 2.5D Tilt Toggle
+      document.getElementById('btn-camera-tilt').addEventListener('click', (e) => {
+        STATE.is25D = !STATE.is25D;
+        e.target.textContent = STATE.is25D ? '2.5D' : '2D';
+        if (STATE.mlMap) {
+          STATE.mlMap.easeTo({ pitch: STATE.is25D ? 55 : 0, bearing: STATE.is25D ? -15 : 0, duration: 500 });
+        }
+      });
+
+      // Collapse Tactical Panel
+      document.getElementById('btn-toggle-panel').addEventListener('click', (e) => {
+        const body = document.getElementById('tactical-panel-body');
+        const hidden = body.classList.toggle('hidden');
+        e.target.textContent = hidden ? '展開' : '收起';
+      });
+
+      // Route Buttons
+      document.getElementById('btn-route-mission').addEventListener('click', () => {
+        const d = DISTRICTS[STATE.districtId];
+        const m = d.missions.find(x => x.id === STATE.activeMissionId && !x.completed) || d.missions.find(x => !x.completed);
+        if (m) {
+          calculateRouteTo(m.coords);
+          showToast(`🧭 已規劃路線至：${m.title}`, 'warn');
+        } else {
+          showToast('本區所有任務已完成！請切換地區', 'info');
+        }
+      });
+
+      document.getElementById('btn-route-safehouse').addEventListener('click', () => {
+        const d = DISTRICTS[STATE.districtId];
+        calculateRouteTo(d.safeHouse.coords);
+        showToast(`🛡️ 已規劃路線至：${d.safeHouse.name}`, 'success');
+      });
+
+      // Contextual Action Buttons
+      document.getElementById('btn-action-turf').addEventListener('click', startTurfCapture);
+      document.getElementById('btn-cancel-capture').addEventListener('click', () => cancelTurfCapture('已手動放棄佔領地盤'));
+      document.getElementById('btn-action-mission').addEventListener('click', openHackMiniGame);
+      document.getElementById('btn-action-safehouse').addEventListener('click', () => {
+        const hadWanted = STATE.player.wanted > 0;
+        const neededHeal = STATE.player.hp < 100 || STATE.player.armor < 100;
+        STATE.player.hp = 100;
+        STATE.player.armor = 100;
+        if (hadWanted) {
+          clearWantedLevel('安全屋掩護成功，生命與護甲已補滿！');
+        } else if (neededHeal) {
+          updateHUD();
+          showToast('🛡️ 已於安全屋補滿生命與護甲！', 'success');
+        } else {
+          showToast('🛡️ 狀態良好，已於安全屋完成整裝待命。', 'info');
+        }
+        updateSpatialLogic();
+      });
+
+      // Test Police Chase Button
+      document.getElementById('btn-trigger-wanted').addEventListener('click', () => addWantedStars(1));
+
+      // Movement Mode: Simulator vs Real GPS
+      const btnSim = document.getElementById('btn-mode-sim');
+      const btnGps = document.getElementById('btn-mode-gps');
+      const gpsBadge = document.getElementById('gps-badge-text');
+
+      btnSim.addEventListener('click', () => {
+        STATE.movementMode = 'sim';
+        if (STATE.gpsWatchId !== null) {
+          navigator.geolocation.clearWatch(STATE.gpsWatchId);
+          STATE.gpsWatchId = null;
+        }
+        btnSim.className = 'py-1 px-1.5 rounded-md text-[11px] font-bold bg-cyan-500 text-slate-950 transition';
+        btnGps.className = 'py-1 px-1.5 rounded-md text-[11px] font-bold bg-slate-800 text-slate-300 hover:text-white transition';
+        gpsBadge.textContent = '模擬特工模式 (WASD / 點擊移動)';
+      });
+
+      btnGps.addEventListener('click', () => {
+        if (!navigator.geolocation) {
+          showToast('此瀏覽器不支援 GPS 定位，維持模擬模式', 'danger');
+          return;
+        }
+        if (STATE.gpsWatchId !== null) {
+          navigator.geolocation.clearWatch(STATE.gpsWatchId);
+          STATE.gpsWatchId = null;
+        }
+        STATE.movementMode = 'gps';
+        btnGps.className = 'py-1 px-1.5 rounded-md text-[11px] font-bold bg-emerald-400 text-slate-950 transition';
+        btnSim.className = 'py-1 px-1.5 rounded-md text-[11px] font-bold bg-slate-800 text-slate-300 hover:text-white transition';
+        gpsBadge.textContent = '📡 正在連線香港實景 GPS...';
+
+        STATE.gpsWatchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            const prev = STATE.player.coords;
+            const next = [pos.coords.longitude, pos.coords.latitude];
+            updatePlayerHeading(next[0] - prev[0], next[1] - prev[1]);
+            STATE.player.coords = next;
+            gpsBadge.textContent = `📡 真實 GPS 鎖定 (誤差 ±${Math.round(pos.coords.accuracy)}m)`;
+            syncPlayerPosition(next[0] - prev[0], next[1] - prev[1]);
+            updateSpatialLogic();
+          },
+          (err) => {
+            const msg = err.code === 1
+              ? 'GPS 權限被拒（或需部署至 HTTPS 網域開啟），已切回模擬模式'
+              : '無法取得 GPS 訊號，已自動切回模擬模式';
+            showToast(msg, 'warn');
+            btnSim.click();
+          },
+          { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+        );
+      });
+
+      // Click-to-Move Toggle
+      document.getElementById('btn-click-move').addEventListener('click', (e) => {
+        STATE.clickToMove = !STATE.clickToMove;
+        e.target.textContent = STATE.clickToMove ? '點擊移動:開' : '點擊移動:關';
+        e.target.className = STATE.clickToMove
+          ? 'py-1 px-1.5 rounded-md text-[11px] font-bold bg-yellow-400/20 border border-yellow-400/50 text-yellow-300 transition'
+          : 'py-1 px-1.5 rounded-md text-[11px] font-bold bg-slate-800 border border-slate-600 text-slate-400 transition';
+      });
+
+      // Recenter Button
+      document.getElementById('btn-recenter').addEventListener('click', () => {
+        if (STATE.engine === 'maplibre' && STATE.mlMap) {
+          STATE.mlMap.flyTo({ center: STATE.player.coords, zoom: 16.5, pitch: STATE.is25D ? 55 : 0 });
+        } else if (STATE.cesiumViewer) {
+          flyCesiumToPlayer();
+        }
+      });
+
+      // D-Pad Touch & Mouse Controls
+      const stopDpad = () => {
+        STATE.dpadDir = null;
+        document.querySelectorAll('.dpad-btn.pressed').forEach((b) => b.classList.remove('pressed'));
+      };
+      document.querySelectorAll('.dpad-btn[data-dir]').forEach((btn) => {
+        const dir = btn.getAttribute('data-dir');
+        const start = (e) => {
+          e.preventDefault();
+          STATE.dpadDir = dir;
+          btn.classList.add('pressed');
+        };
+        btn.addEventListener('mousedown', start);
+        btn.addEventListener('touchstart', start, { passive: false });
+      });
+      window.addEventListener('mouseup', stopDpad);
+      window.addEventListener('touchend', stopDpad);
+      window.addEventListener('touchcancel', stopDpad);
+      window.addEventListener('blur', clearMovementInputs);
+
+      // Keyboard WASD / Arrows & Space for Hack
+      window.addEventListener('keydown', (e) => {
+        const tag = e.target && e.target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+        if (e.code === 'Space' && HACK.active) {
+          e.preventDefault();
+          triggerHackHit();
+          return;
+        }
+        if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+          e.preventDefault();
+        }
+        STATE.keysPressed[e.code] = true;
+      });
+      window.addEventListener('keyup', (e) => {
+        STATE.keysPressed[e.code] = false;
+      });
+
+      // Hack Modal Buttons
+      document.getElementById('btn-hack-hit').addEventListener('click', triggerHackHit);
+      document.getElementById('btn-hack-cancel').addEventListener('click', closeHackMiniGame);
+
+      // LandsD 3D API Key Modal
+      const apiModal = document.getElementById('api-modal');
+      const keyInput = document.getElementById('input-landsd-key');
+      const openApiModal = () => {
+        clearMovementInputs();
+        keyInput.value = STATE.landsdApiKey;
+        document.getElementById('api-modal-status').textContent = STATE.landsdApiKey
+          ? '已偵測到本機儲存的 API Key。'
+          : '';
+        apiModal.classList.remove('hidden');
+      };
+
+      document.getElementById('btn-api-modal').addEventListener('click', openApiModal);
+      document.getElementById('btn-quick-key').addEventListener('click', openApiModal);
+      document.getElementById('btn-api-close').addEventListener('click', () => apiModal.classList.add('hidden'));
+
+      document.getElementById('btn-load-3d-tiles').addEventListener('click', async () => {
+        const val = keyInput.value.trim();
+        if (!val) {
+          document.getElementById('api-modal-status').textContent = '⚠️ 請先輸入有效之地政 3D API Key。';
+          return;
+        }
+        STATE.landsdApiKey = val;
+        safeStorageSet('hk_gta_landsd_3d_key', val);
+
+        switchToCesium(false);
+        await loadLandsD3DTiles(val);
+        apiModal.classList.add('hidden');
+      });
+
+      document.getElementById('btn-clear-key').addEventListener('click', () => {
+        STATE.tilesetLoadSeq += 1;
+        STATE.landsdApiKey = '';
+        safeStorageRemove('hk_gta_landsd_3d_key');
+        keyInput.value = '';
+        if (STATE.cesiumViewer && STATE.cesium3DTileset) {
+          STATE.cesiumViewer.scene.primitives.remove(STATE.cesium3DTileset);
+          STATE.cesium3DTileset = null;
+        }
+        updateCesiumStatus('🛰️ 已清除 API Key（維持衛星 3D 模式）', false);
+        document.getElementById('api-modal-status').textContent = '已清除本機儲存的 API Key。';
+      });
+    }
+
+    // ============================================================================
+    // BOOTSTRAP ON WINDOW LOAD
+    // ============================================================================
+    window.addEventListener('resize', () => {
+      if (STATE.mlMap) STATE.mlMap.resize();
+      if (STATE.cesiumViewer) STATE.cesiumViewer.resize();
+    });
+
+    window.onload = function () {
+      bindUIEvents();
+      initMapLibre();
+      updateHUD();
+      startGameLoop();
+    };
+  </script>
+</body>
+</html>
